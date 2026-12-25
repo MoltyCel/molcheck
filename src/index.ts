@@ -4,7 +4,7 @@ import "dotenv/config";
 import { buildContext } from "./context.js";
 import { makeService } from "./service.js";
 import { noSecretsMiddleware, rateLimit, type AppEnv } from "./middleware/guards.js";
-import { paywall, type X402Config } from "./middleware/x402.js";
+import { PAID_PRICE_USD, paywall, type PaymentSettler, type X402Config } from "./middleware/x402.js";
 import { mountMcp } from "./mcp/server.js";
 import { log } from "./security/logger.js";
 import { VerifyInputError } from "./engine/recompute.js";
@@ -20,6 +20,9 @@ const x402: X402Config = {
   network: "base",
   chainId: 8453,
 };
+// No facilitator-backed settler is wired yet: an enabled paywall refuses every
+// request to a paid route.
+const settler: PaymentSettler | undefined = undefined;
 
 export const app = new Hono<AppEnv>();
 
@@ -48,11 +51,11 @@ app.get(PATHS.verdictFree, rateLimit({ windowMs: 10 * 60_000, max: 1 }), async (
 });
 
 // verdict / evidence: paid ($0.05) via x402 seam (free while paywall disabled).
-app.get(PATHS.verdict, paywall("0.05", x402), async (c) => {
+app.get(PATHS.verdict, paywall(PAID_PRICE_USD, x402, settler), async (c) => {
   const out = await service.verdict(c.req.param("agent") ?? "");
   return c.json(out);
 });
-app.get(PATHS.evidence, paywall("0.05", x402), async (c) => {
+app.get(PATHS.evidence, paywall(PAID_PRICE_USD, x402, settler), async (c) => {
   const out = await service.evidence(c.req.param("agent") ?? "");
   return c.json(out);
 });
@@ -75,7 +78,7 @@ app.get(PATHS.info, (c) => c.json(service.info()));
 app.get(PATHS.health, (c) => c.json(service.health()));
 
 // MCP: same tools over the same service (shared layer).
-mountMcp(app, service);
+mountMcp(app, service, x402, settler);
 
 app.onError((err, c) => {
   if (err instanceof SsrfError) return c.json({ error: "resolution_blocked", detail: err.message }, 422);
@@ -87,5 +90,8 @@ app.onError((err, c) => {
 if (process.env.NODE_ENV !== "test" && process.argv[1]?.endsWith("index.js")) {
   const port = Number(process.env.PORT ?? 3006);
   serve({ fetch: app.fetch, port, hostname: "127.0.0.1" });
+  if (x402.enabled && !settler) {
+    log("warn", { route: "boot", msg: "X402_ENABLED=true without a settler: paid routes and tools answer 402 to every request" });
+  }
   log("info", { route: "boot", msg: `molcheck listening on ${port} (read-only)` });
 }
