@@ -1,6 +1,7 @@
 import type { Hono } from "hono";
 import type { Service } from "../service.js";
 import type { AppEnv } from "../middleware/guards.js";
+import { PAID_PRICE_USD, paymentRefusal, type PaymentSettler, type X402Config } from "../middleware/x402.js";
 
 // MCP over streamable-http at /mcp. The tools are thin wrappers over the SAME
 // shared service the HTTP routes use (cross-review F10 — no bypass surface).
@@ -19,6 +20,9 @@ const TOOLS = [
   { name: "moltproof_registry", description: "Agents with committed mandates and their current verdict.", input: "none" },
 ] as const;
 
+// Same results as the paid HTTP routes, so the same paywall applies.
+const PAID_TOOLS = new Set(["moltproof_verdict", "moltproof_evidence"]);
+
 function originAllowed(origin: string | undefined, allowlist: string[]): boolean {
   if (!origin) return true; // non-browser MCP clients often omit Origin
   try {
@@ -28,7 +32,7 @@ function originAllowed(origin: string | undefined, allowlist: string[]): boolean
   }
 }
 
-export function mountMcp(app: Hono<AppEnv>, service: Service): void {
+export function mountMcp(app: Hono<AppEnv>, service: Service, x402: X402Config, settler?: PaymentSettler): void {
   const allowlist = (process.env.MCP_ORIGIN_ALLOWLIST ?? "moltrust.ch,api.moltrust.ch,localhost")
     .split(",")
     .map((s) => s.trim());
@@ -69,6 +73,10 @@ export function mountMcp(app: Hono<AppEnv>, service: Service): void {
     if (req.method === "tools/call") {
       const name = String(req.params?.name ?? "");
       const args = (req.params?.arguments ?? {}) as Record<string, unknown>;
+      if (PAID_TOOLS.has(name)) {
+        const refusal = await paymentRefusal(c, PAID_PRICE_USD, x402, settler);
+        if (refusal) return c.json({ jsonrpc: "2.0", id, error: { code: -32000, message: "payment required", data: refusal } }, 402);
+      }
       try {
         const data = await dispatch(service, name, args);
         return c.json({
